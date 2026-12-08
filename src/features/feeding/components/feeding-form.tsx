@@ -92,6 +92,7 @@ function NumericField({
   const theme = useTheme();
   const { width, fontScale } = useWindowDimensions();
   const stackedNumber = width < 360 || fontScale > 1.3;
+  const placeholder = suffix === 'ml' ? '填写本次奶量' : undefined;
   const adjust = (delta: number) => {
     if (value === '' && delta < 0) return;
     const current = /^\d+$/.test(value) ? Number(value) : 0;
@@ -128,9 +129,13 @@ function NumericField({
             // Android RN 0.86 can defer auto-selection until the first digit
             // lays out, causing the next digit to replace it in an empty field.
             selectTextOnFocus={Platform.OS !== 'android'}
-            style={[styles.numberInput, { backgroundColor: theme.primaryContainer }]}
+            style={[
+              styles.numberInput,
+              value === '' && placeholder ? Typography.body : Typography.inputNumber,
+              { backgroundColor: theme.primaryContainer },
+            ]}
             value={value}
-            placeholder={suffix === 'ml' ? '填写本次奶量' : undefined}
+            placeholder={placeholder}
           />
           <ThemedText pointerEvents="none" themeColor="textSecondary">{suffix}</ThemedText>
         </View>
@@ -462,7 +467,6 @@ const styles = StyleSheet.create({
     gap: Spacing.xs,
   },
   numberInput: {
-    ...Typography.inputNumber,
     flex: 1,
     minWidth: 0,
     minHeight: 64,

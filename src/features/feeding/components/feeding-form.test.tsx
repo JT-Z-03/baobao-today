@@ -1,6 +1,7 @@
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { Platform } from 'react-native';
 
+import { Typography } from '@/constants/theme';
 import { FeedingValidationError } from '@/domain/feeding/feeding-validation';
 import { createSubmissionLock, FeedingForm } from './feeding-form';
 
@@ -17,6 +18,19 @@ const initialInput = {
 
 describe('FeedingForm', () => {
   afterEach(() => jest.restoreAllMocks());
+
+  test('uses body text for the empty milk hint and large numerals for an entered amount', async () => {
+    const screen = await render(
+      <FeedingForm initialInput={{ ...initialInput, milkAmountMl: null }} clientRequestId="milk-hint" onSave={jest.fn()} />,
+    );
+    const amount = screen.getByLabelText('奶粉量');
+    expect(amount.props.placeholder).toBe('填写本次奶量');
+    expect(amount).toHaveStyle(Typography.body);
+    await fireEvent.changeText(amount, '120');
+    expect(amount).toHaveStyle(Typography.inputNumber);
+    await fireEvent.changeText(amount, '');
+    expect(amount).toHaveStyle(Typography.body);
+  });
 
   test.each(['android', 'ios'] as const)('%s keeps typed bottle digits and uses platform-safe auto-selection', async (platform) => {
     jest.replaceProperty(Platform, 'OS', platform);

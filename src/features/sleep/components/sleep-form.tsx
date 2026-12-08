@@ -49,7 +49,7 @@ export function SleepForm({ mode, initialValue, nowMs, headerSubtitle, onSave, o
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<ErrorField, string>>>({});
-  const [confirmingFinish, setConfirmingFinish] = useState(false);
+  const choosingWakeTime = mode === 'active' && endMs !== null;
   const [finishCapturedAtMs, setFinishCapturedAtMs] = useState<number | null>(null);
   const [shortcutField, setShortcutField] = useState<'start' | 'end'>('start');
 
@@ -67,7 +67,7 @@ export function SleepForm({ mode, initialValue, nowMs, headerSubtitle, onSave, o
         const field = error.message.startsWith('开始时间') ? 'start'
           : error.message.startsWith('结束时间') ? 'end'
             : error.message.startsWith('备注') ? 'note' : null;
-        if (field) setFieldErrors({ [field]: error.message });
+        if (field && (field !== 'end' || endMs !== null)) setFieldErrors({ [field]: error.message });
         else setErrorMessage(toSafeUiMessage(error, '保存失败，请检查时间后重试。'));
       } else setErrorMessage(toSafeUiMessage(error, '保存失败，请检查时间后重试。'));
     }
@@ -93,24 +93,18 @@ export function SleepForm({ mode, initialValue, nowMs, headerSubtitle, onSave, o
 
   const footer = (
     <>
-        <RecordDateHint valueMs={confirmingFinish && endMs !== null ? endMs : startMs} />
+        <RecordDateHint valueMs={choosingWakeTime ? endMs : startMs} />
         {errorMessage && <ThemedText accessibilityLiveRegion="polite" themeColor="danger" selectable>{errorMessage}</ThemedText>}
-        {mode === 'active' && onFinish && !confirmingFinish && (
+        {mode === 'active' && onFinish && !choosingWakeTime && (
           <AppButton
             accessibilityLabel="宝宝醒了"
-            disabled={saving}
+            loading={saving}
             label="醒了"
-            onPress={() => {
-              const capturedAtMs = Date.now();
-              setEndMs(capturedAtMs);
-              setFinishCapturedAtMs(capturedAtMs);
-              clearFieldError('end');
-              setConfirmingFinish(true); setShortcutField('end');
-            }}
+            onPress={() => void runAction(() => onFinish(Date.now(), { startMs, note: note || null }))}
           />
         )}
 
-        {mode === 'active' && onFinish && confirmingFinish && endMs !== null && (
+        {choosingWakeTime && onFinish && (
           <>
             <AppButton
               accessibilityLabel="确认结束睡眠"
@@ -123,7 +117,6 @@ export function SleepForm({ mode, initialValue, nowMs, headerSubtitle, onSave, o
               disabled={saving}
               label="取消"
               onPress={() => {
-                setConfirmingFinish(false);
                 setFinishCapturedAtMs(null);
                 setEndMs(null);
                 clearFieldError('end');
@@ -134,7 +127,7 @@ export function SleepForm({ mode, initialValue, nowMs, headerSubtitle, onSave, o
           </>
         )}
 
-        {!(mode === 'active' && confirmingFinish) && (
+        {!choosingWakeTime && (
           <AppButton
             accessibilityLabel={mode === 'new' ? '开始睡眠' : '保存睡眠修改'}
             label={mode === 'new' ? '开始睡眠' : '保存修改'}
@@ -172,7 +165,21 @@ export function SleepForm({ mode, initialValue, nowMs, headerSubtitle, onSave, o
       )}
 
       {renderTimeField('start', startMs, '入睡时间')}
-      {(mode === 'completed' || (mode === 'active' && confirmingFinish)) && endMs !== null && (
+      {mode === 'active' && onFinish && !choosingWakeTime && (
+        <AppButton
+          label="选择醒来时间"
+          variant="ghost"
+          disabled={saving}
+          onPress={() => {
+            const capturedAtMs = Date.now();
+            setEndMs(capturedAtMs);
+            setFinishCapturedAtMs(capturedAtMs);
+            clearFieldError('end');
+            setShortcutField('end');
+          }}
+        />
+      )}
+      {(mode === 'completed' || choosingWakeTime) && endMs !== null && (
         <>
           {renderTimeField('end', endMs, '醒来时间')}
           <ThemedText themeColor="textSecondary" selectable>本次睡眠 {formatSleepDuration(endMs - startMs)}</ThemedText>

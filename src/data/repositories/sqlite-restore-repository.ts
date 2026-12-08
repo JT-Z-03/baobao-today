@@ -20,12 +20,16 @@ export interface RestoreDatabase {
   withExclusiveTransactionAsync(task: (transaction: RestoreQueryDatabase) => Promise<void>): Promise<void>;
 }
 
-const insertRecordSql = `INSERT INTO records (
+// Each row binds 25 values; a full batch stays below even a 999-variable SQLite limit.
+const RECORD_BATCH_SIZE = 32;
+const recordValuesSql = '(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)';
+const insertRecordsPrefix = `INSERT INTO records (
   id, client_request_id, create_payload_hash, type, event_time_ms, record_date, sort_time_ms,
   created_at_ms, updated_at_ms, note, feeding_type, milk_amount_ml, breast_milk_amount_ml, left_duration_min,
   right_duration_min, poop_color, poop_texture, poop_amount, photo_uri, pee_color, pee_amount,
   sleep_start_ms, sleep_end_ms, sleep_status, other_title
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`;
+) VALUES `;
+const fullBatchSql = insertRecordsPrefix + Array(RECORD_BATCH_SIZE).fill(recordValuesSql).join(',');
 
 function expectedPhotoPaths(data: BackupData, photoPaths: ReadonlyMap<string, string>) {
   const expected = new Set<string>();
@@ -70,15 +74,25 @@ export class SQLiteRestoreRepository implements RestoreRepository {
       ) VALUES (?,1,?,?,?,?)`, data.baby.id, data.baby.name, data.baby.birth_date,
       data.baby.created_at_ms, data.baby.updated_at_ms);
 
-      for (const record of data.records) {
-        const photoUri = record.photo_backup_entry ? photoPaths.get(record.photo_backup_entry) ?? null : null;
-        await transaction.runAsync(insertRecordSql,
-          record.id, record.client_request_id, record.create_payload_hash, record.type,
-          record.event_time_ms, record.record_date, record.sort_time_ms, record.created_at_ms,
-          record.updated_at_ms, record.note, record.feeding_type, record.milk_amount_ml,
-          record.breast_milk_amount_ml, record.left_duration_min, record.right_duration_min, record.poop_color,
-          record.poop_texture, record.poop_amount, photoUri, record.pee_color, record.pee_amount,
-          record.sleep_start_ms, record.sleep_end_ms, record.sleep_status, record.other_title);
+      for (let offset = 0; offset < data.records.length; offset += RECORD_BATCH_SIZE) {
+        const size = Math.min(RECORD_BATCH_SIZE, data.records.length - offset);
+        const bindings: SQLiteValue[] = [];
+        for (let index = offset; index < offset + size; index++) {
+          const record = data.records[index];
+          const photoUri = record.photo_backup_entry ? photoPaths.get(record.photo_backup_entry) ?? null : null;
+          bindings.push(
+            record.id, record.client_request_id, record.create_payload_hash, record.type,
+            record.event_time_ms, record.record_date, record.sort_time_ms, record.created_at_ms,
+            record.updated_at_ms, record.note, record.feeding_type, record.milk_amount_ml,
+            record.breast_milk_amount_ml, record.left_duration_min, record.right_duration_min, record.poop_color,
+            record.poop_texture, record.poop_amount, photoUri, record.pee_color, record.pee_amount,
+            record.sleep_start_ms, record.sleep_end_ms, record.sleep_status, record.other_title,
+          );
+        }
+        const sql = size === RECORD_BATCH_SIZE
+          ? fullBatchSql
+          : insertRecordsPrefix + Array(size).fill(recordValuesSql).join(',');
+        await transaction.runAsync(sql, ...bindings);
       }
 
       await transaction.runAsync(`UPDATE app_settings SET
@@ -126,7 +140,9 @@ export function createSQLiteRestoreRepository(database: SQLiteDatabase) {
           getFirstAsync: (sql, ...params) => transaction.getFirstAsync(sql, ...params),
           getAllAsync: (sql, ...params) => transaction.getAllAsync(sql, ...params),
           runAsync: async (sql, ...params) => {
-            if (sql === insertRecordSql) {
+            if (sql.startsWith(insertRecordsPrefix)) {
+              // Only full batches repeat. Release the full statement before preparing the tail.
+              if (recordStatement && sql !== fullBatchSql) await releaseRecordStatement();
               recordStatement ??= await transaction.prepareAsync(sql);
               return recordStatement.executeAsync(...params);
             }
