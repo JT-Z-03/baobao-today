@@ -173,7 +173,16 @@ function allRecordTypes(): BackupData {
   };
 }
 
-type FactoryFailure = 'prepare' | 'second-execute' | 'finalize' | 'settings' | 'counts' | 'ids' | 'integrity';
+function dataWithRecordCount(count: number): BackupData {
+  const backup = dataWithBottledBreastMilk();
+  const template = backup.records[2];
+  return { ...backup, records: Array.from({ length: count }, (_, index) => ({
+    ...template, id: `record-${index}`, client_request_id: `request-${index}`,
+    note: index % 2 === 0 ? null : `批内备注 ${index}`,
+  })) };
+}
+
+type FactoryFailure = 'prepare' | 'tail-prepare' | 'second-execute' | 'finalize' | 'settings' | 'counts' | 'ids' | 'integrity';
 
 function factorySetup(options: {
   failure?: FactoryFailure;
@@ -214,6 +223,7 @@ function factorySetup(options: {
       statistics.prepareCalls += 1;
       events.push('prepare');
       fail('prepare');
+      if (statistics.prepareCalls === 2) fail('tail-prepare');
       const statement = sqlite.prepare(sql);
       const calls = { bindings: [] as Value[][], finalizeCalls: 0 };
       statements.push(calls);
@@ -263,7 +273,7 @@ function deferred() {
 }
 
 describe('native restore factory statement lifecycle', () => {
-  test('reuses one statement for all five record types without retaining any prior-row bindings', async () => {
+  test('binds every field of all five record types in one statement', async () => {
     const value = factorySetup();
     const backup = allRecordTypes();
     try {
@@ -277,15 +287,34 @@ describe('native restore factory statement lifecycle', () => {
       expect(actual.every((row) => Object.keys(row).length === 25)).toBe(true);
       expect(value.statistics).toEqual({ prepareCalls: 1, directRecordWrites: 0 });
       expect(value.statements).toHaveLength(1);
-      expect(value.statements[0].bindings).toHaveLength(7);
-      expect(value.statements[0].bindings.every((params) => params.length === 25)).toBe(true);
+      expect(value.statements[0].bindings.map((params) => params.length)).toEqual([7 * 25]);
       expect(value.statements[0].finalizeCalls).toBe(1);
-      expect(value.events).toEqual(['begin', 'prepare', ...Array(7).fill('execute'),
+      expect(value.events).toEqual(['begin', 'prepare', 'execute',
         'finalize-start', 'finalize-done', 'settings', 'counts', 'ids', 'sleeping', 'integrity', 'commit']);
       expect(value.sqlite.prepare('SELECT id,name FROM baby').get())
         .toEqual({ id: 'restored-baby', name: '恢复宝宝' });
       expect(value.sqlite.prepare('SELECT theme_mode,feeding_reminder_minutes,updated_at_ms FROM app_settings').get())
         .toEqual({ theme_mode: 'light', feeding_reminder_minutes: 180, updated_at_ms: 90 });
+    } finally { value.sqlite.close(); }
+  });
+
+  test.each([
+    [1, [[1]]],
+    [31, [[31]]],
+    [32, [[32]]],
+    [33, [[32], [1]]],
+    [65, [[32, 32], [1]]],
+  ] as const)('binds all %i records, reusing the full batch before the tail', async (count, expected) => {
+    const value = factorySetup();
+    const backup = dataWithRecordCount(count);
+    try {
+      await value.repository.replaceAll(backup, new Map(), 90);
+      expect(value.statements.map((statement) => statement.bindings.map((params) => params.length / 25)))
+        .toEqual(expected);
+      expect(value.statements.every((statement) => statement.finalizeCalls === 1)).toBe(true);
+      expect(value.sqlite.prepare('SELECT id,note FROM records ORDER BY rowid').all())
+        .toEqual(backup.records.map(({ id, note }) => ({ id, note })));
+      expect(value.events.at(-1)).toBe('commit');
     } finally { value.sqlite.close(); }
   });
 
@@ -311,7 +340,7 @@ describe('native restore factory statement lifecycle', () => {
         .map((record) => ({ ...record, note: record.note === null ? '第二次' : null })) }, restoredPhotos, 100);
       expect(value.statistics).toEqual({ prepareCalls: 2, directRecordWrites: 0 });
       expect(value.statements.map((statement) => [statement.bindings.length, statement.finalizeCalls]))
-        .toEqual([[7, 1], [7, 1]]);
+        .toEqual([[1, 1], [1, 1]]);
       expect(value.sqlite.prepare("SELECT note FROM records WHERE id='historical-sleep'").get()).toEqual({ note: null });
       expect(value.sqlite.prepare("SELECT note FROM records WHERE id='restored-bottle-breast'").get())
         .toEqual({ note: '第二次' });
@@ -319,13 +348,13 @@ describe('native restore factory statement lifecycle', () => {
   });
 
   test.each([
-    ['prepare', 0, 0], ['second-execute', 2, 1], ['finalize', 7, 1],
-    ['settings', 7, 1], ['counts', 7, 1], ['ids', 7, 1], ['integrity', 7, 1],
+    ['prepare', 0, 0], ['second-execute', 2, 1], ['finalize', 2, 1],
+    ['settings', 2, 1], ['counts', 2, 1], ['ids', 2, 1], ['integrity', 2, 1],
   ] as const)('failure at %s rolls back all data and preserves the error without retrying release', async (point, executions, releases) => {
     const primary = new Error(`Failure at ${point}`);
     const value = factorySetup({ failure: point, error: primary });
     try {
-      await expect(value.repository.replaceAll(allRecordTypes(), restoredPhotos, 90)).rejects.toBe(primary);
+      await expect(value.repository.replaceAll(dataWithRecordCount(64), new Map(), 90)).rejects.toBe(primary);
       expect(value.snapshot()).toEqual(value.original);
       expect(value.statistics.prepareCalls).toBe(1);
       expect(value.statements.reduce((sum, statement) => sum + statement.bindings.length, 0)).toBe(executions);
@@ -339,12 +368,22 @@ describe('native restore factory statement lifecycle', () => {
     } finally { value.sqlite.close(); }
   });
 
+  test('a tail prepare failure rolls back the completed full batch and does not finalize it twice', async () => {
+    const primary = new Error('tail prepare failed');
+    const value = factorySetup({ failure: 'tail-prepare', error: primary });
+    try {
+      await expect(value.repository.replaceAll(dataWithRecordCount(33), new Map(), 90)).rejects.toBe(primary);
+      expect(value.snapshot()).toEqual(value.original);
+      expect(value.events).toEqual(['begin', 'prepare', 'execute', 'finalize-start', 'finalize-done', 'prepare', 'rollback']);
+    } finally { value.sqlite.close(); }
+  });
+
   test('simultaneous execute and release failure keeps the existing SDK finally error precedence', async () => {
     const executeError = new Error('execute failed');
     const releaseError = new Error('release failed');
     const value = factorySetup({ failure: 'second-execute', error: executeError, finalizeError: releaseError });
     try {
-      await expect(value.repository.replaceAll(allRecordTypes(), restoredPhotos, 90)).rejects.toBe(releaseError);
+      await expect(value.repository.replaceAll(dataWithRecordCount(64), new Map(), 90)).rejects.toBe(releaseError);
       expect(value.snapshot()).toEqual(value.original);
       expect(value.statements[0].bindings).toHaveLength(2);
       expect(value.statements[0].finalizeCalls).toBe(1);

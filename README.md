@@ -18,7 +18,7 @@ GitHub 自动附带的 `Source code (zip/tar.gz)` 是开发源码，不能直接
 
 ## 当前源码状态
 
-Android 1.2.2（code 10）已发布，支持更大的完整备份；恢复过程中点击返回能更快看到提示。恢复完成后，照片清理失败时可重试。备份的容量与旧版兼容范围见[数据导出与备份](docs/DATA-PORTABILITY.md)。
+当前源码版本为 1.2.3（code 11）。首页和睡眠详情支持一键记录醒来时间，奶量输入框可以完整显示提示。恢复完整备份时，记录会分批写入 SQLite。当前可下载的 Android 安装包为 1.2.2（code 10）。备份的容量与旧版兼容范围见[数据导出与备份](docs/DATA-PORTABILITY.md)。
 
 ## 功能
 
@@ -57,10 +57,10 @@ Android 1.2.2（code 10）已发布，支持更大的完整备份；恢复过程
 
 ## 技术栈
 
-- Expo SDK 57.0.33
+- Expo SDK 57.0.34
 - React Native 0.86.3 / React 19.2.3
-- TypeScript 6.0.3 / Expo Router 57.0.31
-- Expo SQLite 57.0.5
+- TypeScript 6.0.3 / Expo Router 57.0.32
+- Expo SQLite 57.0.7
 - Jest 29.7.0 / jest-expo 57.0.6
 
 依赖的精确版本以 `package-lock.json` 为准。Expo SDK 57 的版本化文档见 [Expo SDK 57 文档](https://docs.expo.dev/versions/v57.0.0/)。

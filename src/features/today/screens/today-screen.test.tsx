@@ -127,28 +127,71 @@ test('sleep summary uses compact visible units and complete spoken units', async
   expect(view.queryByText('5小时20分钟')).toBeNull();
 });
 
-test('active sleep keeps duration and start time readable while wake only opens its record', async () => {
+function activeSleepState(startMs: number) {
   const state = appState();
-  const nowMs = new Date(2026, 8, 9, 9, 47).getTime();
-  const clock = jest.spyOn(Date, 'now').mockReturnValue(nowMs);
-  const startMs = new Date(2026, 8, 9, 9, 0).getTime();
-  const finish = jest.fn();
+  const active = { id: 'sleep-active', status: 'sleeping', startMs, endMs: null };
   state.sleepService.getDashboard.mockResolvedValue({
-    active: { id: 'sleep-active', status: 'sleeping', startMs, endMs: null },
-    timeline: [], completedTotalMs: 0, refreshedAtMs: nowMs,
+    active, timeline: [], completedTotalMs: 0, refreshedAtMs: startMs,
   } as never);
-  jest.mocked(useAppState).mockReturnValue({ ...state, sleepService: { ...state.sleepService, finish } } as never);
+  const draftService = {
+    get: jest.fn(async (): Promise<{ draft: unknown; quarantined: boolean }> => ({ draft: null, quarantined: false })),
+    list: jest.fn(async () => ({ drafts: [], quarantined: false })),
+    subscribe: () => () => {},
+  };
+  const finishAt = jest.fn(async (_id: string, endMs: number) => {
+    state.sleepService.getDashboard.mockResolvedValue({ active: null, timeline: [], completedTotalMs: endMs - startMs, refreshedAtMs: endMs });
+    return { record: { ...active, status: 'completed', endMs } };
+  });
+  jest.mocked(useAppState).mockReturnValue({ ...state, draftService, sleepService: { ...state.sleepService, finishAt } } as never);
+  return { draftService, finishAt };
+}
+
+test('one home wake tap completes the displayed sleep at the click time and refreshes the total', async () => {
+  const startMs = new Date(2026, 8, 9, 9, 0).getTime();
+  const clickMs = startMs + 47 * 60_000;
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(clickMs);
+  const { draftService, finishAt } = activeSleepState(startMs);
+  let release!: () => void;
+  draftService.get.mockImplementationOnce(() => new Promise((resolve) => {
+    release = () => resolve({ draft: null, quarantined: false });
+  }));
+  mockPush.mockClear();
   try {
     const view = await render(<TodayScreen />);
-    await waitFor(() => expect(view.getByLabelText('睡着啦，已睡47分钟')).toBeTruthy());
-    expect(view.getByText('睡着啦 · 已睡 47分')).toBeTruthy();
+    await view.findByLabelText('睡着啦，已睡47分钟');
     expect(view.getByText('09:00 开始')).toBeTruthy();
     await fireEvent.press(view.getByLabelText('宝宝醒了'));
-    expect(mockPush).toHaveBeenLastCalledWith({ pathname: '/sleep/[id]', params: { id: 'sleep-active' } });
-    expect(finish).not.toHaveBeenCalled();
-  } finally {
-    clock.mockRestore();
-  }
+    await fireEvent.press(view.getByLabelText('宝宝醒了'));
+    clock.mockReturnValue(clickMs + 120_000);
+    await act(async () => release());
+    await view.findByLabelText('今日已完成睡眠47分钟');
+    expect(view.queryByLabelText('宝宝醒了')).toBeNull();
+    expect(draftService.get).toHaveBeenCalledTimes(1);
+    expect(finishAt).toHaveBeenCalledTimes(1);
+    expect(finishAt).toHaveBeenCalledWith('sleep-active', clickMs);
+    expect(mockPush).not.toHaveBeenCalled();
+  } finally { clock.mockRestore(); }
+});
+
+test('home wake opens the existing draft instead of overwriting it', async () => {
+  const { draftService, finishAt } = activeSleepState(Date.now() - 60_000);
+  draftService.get.mockResolvedValue({ draft: { id: 'pending-edit' }, quarantined: false });
+  const view = await render(<TodayScreen />);
+  await fireEvent.press(await view.findByLabelText('宝宝醒了'));
+  expect(draftService.get).toHaveBeenCalledWith({ babyId: 'baby', kind: 'sleep', recordId: 'sleep-active' });
+  expect(mockPush).toHaveBeenLastCalledWith({ pathname: '/sleep/[id]', params: { id: 'sleep-active' } });
+  expect(finishAt).not.toHaveBeenCalled();
+});
+
+test('failed wake leaves the timer visible and allows retry', async () => {
+  const { finishAt } = activeSleepState(Date.now() - 60_000);
+  finishAt.mockRejectedValueOnce(new Error('SQLite failure'));
+  const view = await render(<TodayScreen />);
+  await fireEvent.press(await view.findByLabelText('宝宝醒了'));
+  expect(await view.findByText('结束睡眠失败，请重试。')).toBeTruthy();
+  await fireEvent.press(view.getByLabelText('宝宝醒了'));
+  await waitFor(() => expect(view.queryByLabelText('宝宝醒了')).toBeNull());
+  expect(finishAt).toHaveBeenCalledTimes(2);
 });
 
 test('without active sleep, relative feeding time keeps advancing and midnight reloads the new day', async () => {

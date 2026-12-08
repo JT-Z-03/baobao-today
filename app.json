@@ -2,7 +2,7 @@
   "expo": {
     "name": "宝宝今天",
     "slug": "baobao-today",
-    "version": "1.2.2",
+    "version": "1.2.3",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "baobaotoday",
@@ -12,7 +12,7 @@
     },
     "android": {
       "package": "com.baobaotoday.app",
-      "versionCode": 10,
+      "versionCode": 11,
       "allowBackup": false,
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",

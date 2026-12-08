@@ -1,8 +1,9 @@
 import { PendingRecordsEntry } from '@/features/records/components/pending-records-entry';
+import { showRecordSaved } from '@/features/records/components/record-save-feedback';
 import { RestoreResultNotice } from '@/features/backup/components/restore-result-notice';
 import { formatRecordTime } from '@/domain/date/record-time-shortcuts';
 import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AccessibilityInfo, AppState as NativeAppState, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
 
 import { useAppState } from '@/application/app-state/app-state-provider';
@@ -30,6 +31,7 @@ import { PeeRecordRow } from '@/features/pee/components/pee-record-row';
 import { SleepRecordRow } from '@/features/sleep/components/sleep-record-row';
 import { OtherRecordRow } from '@/features/other/components/other-record-row';
 import { formatSleepDuration } from '@/features/sleep/sleep-format';
+import { toSafeUiMessage } from '@/features/system/safe-ui-message';
 import {
   formatEventTime, formatFeedingDetails,
   formatRelativePastTime,
@@ -121,11 +123,14 @@ export function TodayScreen() {
   const [detailsVisible, setDetailsVisible] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [loading, setLoading] = useState(true);
-  const { babyProfile, feedingService, poopService, peeService, sleepService, otherService, restoreService, maintenanceError, retryMaintenance } = useAppState();
+  const { babyProfile, feedingService, poopService, peeService, sleepService, otherService, draftService, restoreService, maintenanceError, retryMaintenance } = useAppState();
   const [clockNowMs, setClockNowMs] = useState(() => Date.now());
   const todayDate = toLocalDateKey(clockNowMs);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const wakeInFlight = useRef(false);
+  const [waking, setWaking] = useState(false);
+  const [wakeError, setWakeError] = useState<{ id: string; message: string } | null>(null);
 
   useFocusEffect(
     useCallback(() => {
@@ -184,6 +189,29 @@ export function TodayScreen() {
     else router.push('/sleep/new');
   };
   const openSleepRecord = (id: string) => router.push({ pathname: '/sleep/[id]', params: { id } });
+  const wakeBaby = async () => {
+    const active = dashboard?.sleep.active;
+    if (!active || wakeInFlight.current) return;
+    const endMs = Date.now();
+    wakeInFlight.current = true;
+    setWaking(true);
+    setWakeError(null);
+    try {
+      const pending = await draftService?.get({ babyId: babyProfile.id, kind: 'sleep', recordId: active.id });
+      if (!pending || pending.draft || pending.quarantined) {
+        openSleepRecord(active.id);
+        return;
+      }
+      const { record } = await sleepService.finishAt(active.id, endMs);
+      showRecordSaved('sleep', { id: record.id, eventTimeMs: record.endMs });
+      setReloadKey((key) => key + 1);
+    } catch (error) {
+      setWakeError({ id: active.id, message: toSafeUiMessage(error, '结束睡眠失败，请重试。') });
+    } finally {
+      wakeInFlight.current = false;
+      setWaking(false);
+    }
+  };
   const openNewOther = () => router.push('/other/new');
   const openOther = (id: string) => router.push({ pathname: '/other/[id]', params: { id } });
   const timeline = sortRecordsByOccurrence([
@@ -258,9 +286,10 @@ export function TodayScreen() {
                 <ThemedText type="small" themeColor="textSecondary">{formatEventTime(dashboard.sleep.active.startMs)} 开始</ThemedText>
               </View>
               {fontScale <= 1.3 ? <AppIllustration name="babySleeping" width={40} height={32} /> : null}
-              <AppButton label="醒了" accessibilityLabel="宝宝醒了" compact style={styles.wakeButton} onPress={openSleep} />
+              <AppButton label="醒了" accessibilityLabel="宝宝醒了" loading={waking} compact style={styles.wakeButton} onPress={() => void wakeBaby()} />
             </View>
           ) : null}
+          {wakeError && wakeError.id === dashboard.sleep.active?.id ? <ThemedText accessibilityLiveRegion="polite" themeColor="danger">{wakeError.message}</ThemedText> : null}
           <PendingRecordsEntry />
           <View style={styles.metrics}>
             <View accessible accessibilityLabel={`今日喝奶${dashboard.feeding.summary.feedingCount}次`} style={styles.metric}>

@@ -48,16 +48,11 @@ describe('SleepFormScreen', () => {
     expect(mockSleepService.start).not.toHaveBeenCalled();
   });
 
-  test('active sleep finishes only after confirmation and keeps save as a separate action', async () => {
+  test('one wake tap finishes the active record at the click time and returns', async () => {
     const screen = await render(<SleepFormScreen recordId="sleep-1" />);
     await screen.findByLabelText('宝宝醒了');
     expect(screen.getByText('已睡 42分钟')).toBeTruthy();
     await fireEvent.press(screen.getByLabelText('宝宝醒了'));
-    expect(mockSleepService.finishAt).not.toHaveBeenCalled();
-    await fireEvent.press(screen.getByLabelText('取消结束睡眠'));
-    expect(mockSleepService.finishAt).not.toHaveBeenCalled();
-    await fireEvent.press(screen.getByLabelText('宝宝醒了'));
-    await fireEvent.press(screen.getByLabelText('确认结束睡眠'));
     await waitFor(() => expect(mockSleepService.finishAt).toHaveBeenCalledWith('sleep-1', mockNow, { startMs: mockStart, note: '原备注' }));
     expect(mockSleepService.finishAt).toHaveBeenCalledTimes(1);
     expect(mockSleepService.updateActive).not.toHaveBeenCalled();
